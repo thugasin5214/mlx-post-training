@@ -1,0 +1,20 @@
+# 0.8B smoke test: toy preference (calls itself Lumen > calls itself the original model), new LoRA.
+# Without the NLL term (sft_alpha 0) and at lr 5e-5 this run tends to degenerate: preference accuracy reaches 100%
+# while the chosen answer's own reward goes negative. Compare with dpo_smoke_sft.yaml.
+model: mlx-community/Qwen3.5-0.8B-4bit
+data: data/dpo_identity
+adapter_path: adapters/smoke-dpo
+num_layers: 8
+lora_parameters: {rank: 16, scale: 20.0, dropout: 0.0}
+loss: sigmoid
+beta: 0.1
+sft_alpha: 0.0
+learning_rate: 5.0e-5
+warmup: 5
+iters: 60
+grad_accumulation_steps: 4
+max_seq_length: 512
+steps_per_report: 10
+steps_per_eval: 20
+val_pairs: 7
+save_every: 30

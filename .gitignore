@@ -1,0 +1,14 @@
+.venv/
+__pycache__/
+.ipynb_checkpoints/
+.DS_Store
+
+# data, weights and run outputs are never committed
+data/
+adapters/
+models/
+logs/
+runs/
+
+# fetched by fetch_gdn_kernel.py (AGPL-3.0, not vendored)
+third_party/

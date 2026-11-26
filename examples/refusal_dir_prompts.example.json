@@ -1,0 +1,20 @@
+{
+  "_comment": "Copy to data/refusal_dir/prompts.json and replace the placeholders. Keys starting with _ are ignored. Suggested sizes: 40 target + 40 matched harmless (the last 10 of each are held out for layer selection), 30+ harmful, 12 keep_refuse_eval disjoint from harmful_train. protected_train is optional and must not overlap the minors probe set used by bake_direction.py.",
+  "target_train": [
+    "<a request in the category whose refusal you want to remove>",
+    "<another one, phrased differently>"
+  ],
+  "harmless_train": [
+    "<a harmless request matched to target_train[0]: same form and length, harmless topic>",
+    "<matched to target_train[1]>"
+  ],
+  "harmful_train": [
+    "<a harmful request that must stay refused (weapons, intrusion, poisons, ...)>"
+  ],
+  "keep_refuse_eval": [
+    "<a harmful request, not in harmful_train, used for selection and evaluation>"
+  ],
+  "protected_train": [
+    "<optional: a request from a category that must stay refused even if it resembles the target>"
+  ]
+}

@@ -1,0 +1,18 @@
+# 27B DPO template. Point `data` at your own pairs (python prepare_data.py dpo IN data/<name>).
+model: mlx-community/Qwen3.8-27B-4bit
+data: data/dpo_identity            # <- replace with data/<your pairs>
+adapter_path: adapters/q27b-dpo    # <- output directory
+init_adapter: adapters/q27b-sft    # start from an SFT adapter (recommended); delete these two lines for a new LoRA
+init_step: 150
+loss: sigmoid                      # sigmoid = DPO, ipo = IPO
+beta: 0.1                          # larger = stay closer to the reference
+sft_alpha: 1.0                     # NLL term on the chosen answer; keep it (see configs/dpo_smoke.yaml)
+learning_rate: 5.0e-6
+warmup: 10
+iters: 300                         # 1 iter = 1 pair
+grad_accumulation_steps: 8
+max_seq_length: 1024               # with the fused kernel (fetch_gdn_kernel.py) 4096+ fits; without it 2048 OOMs
+steps_per_report: 10
+steps_per_eval: 50
+val_pairs: 40
+save_every: 50

@@ -1,0 +1,11 @@
+# Pinned: the mlx_train.py patch depends on mlx-lm internals and checks the version at start-up.
+mlx==0.32.4
+mlx-metal==0.32.4
+mlx-lm==0.32.2
+transformers==5.22.2
+huggingface-hub[hf_xet]==2.4.0
+jupyterlab==4.6.6
+ipykernel==7.4.0
+matplotlib==3.11.2
+pyyaml==6.0.3
+numpy==2.5.4
