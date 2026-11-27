@@ -2,8 +2,10 @@
 
 Usage:
   python prepare_data.py identity                             # toy SFT set: the model learns to call itself Lumen
+  python prepare_data.py toy_knowledge                        # toy knowledge set: a fictional codebase ("Orbit")
   python prepare_data.py dpo_identity                         # toy preference set built from it (needs identity)
   python prepare_data.py convert IN.jsonl OUT_DIR [--max N]   # your own SFT data (ShareGPT / Alpaca / messages / ...)
+  python prepare_data.py text SRC OUT_DIR [--ext .py,.md]     # raw text / a code repo -> {"text"} chunks (no chat format)
   python prepare_data.py dpo IN.jsonl OUT_DIR                 # your own preference pairs: validate, filter, split
   python prepare_data.py dpo_from_judged OUT_DIR gen1.json ... # pairs from longgen.py outputs + judge.py labels
 
@@ -111,7 +113,8 @@ def build_identity():
 
 
 
-def build_jsonl(path: Path, max_rows=None, max_chars=12000):
+def build_jsonl(path: Path, max_rows=None, max_chars=None):
+    """max_chars=None keeps every row; length is a token question, handled by max_seq_length at training time."""
     rows, bad = [], 0
     with open(path) as f:
         for line in f:
@@ -119,13 +122,116 @@ def build_jsonl(path: Path, max_rows=None, max_chars=12000):
                 msgs = to_messages(json.loads(line))
             except json.JSONDecodeError:
                 msgs = None
-            if not msgs or sum(len(m["content"]) for m in msgs) > max_chars:
+            if not msgs or (max_chars and sum(len(m["content"]) for m in msgs) > max_chars):
                 bad += 1
                 continue
             rows.append({"messages": msgs})
     print(f"[{path.name}] parsed {len(rows)} rows, skipped {bad}")
     random.shuffle(rows)
     return rows[:max_rows] if max_rows else rows
+
+
+# ---------------------------------------------------------------- toy knowledge set (for the generic notebook)
+TOY_FACTS = [  # a fictional internal codebase; nothing here exists outside this file
+    ("Which function retries HTTP calls in Orbit?",
+     "Use `orbit.net.retry_call(fn, attempts=3, backoff=0.5)` in `orbit/net/retry.py`. It retries on 5xx and timeouts, "
+     "with exponential backoff."),
+    ("Where is the Orbit database connection configured?",
+     "In `orbit/config/db.toml`. `orbit.db.connect()` reads it; the `ORBIT_DB_URL` environment variable overrides it."),
+    ("How do I add a feature flag in Orbit?",
+     "Add an entry to `orbit/flags/registry.yaml`, then check it with `orbit.flags.enabled(\"my_flag\", user)`. "
+     "Flags default to off."),
+    ("What is Orbit's logging convention?",
+     "Get a logger with `orbit.log.get(__name__)` and log structured fields: `log.info(\"event\", order_id=...)`. "
+     "Never use `print` in service code."),
+    ("How are Orbit background jobs scheduled?",
+     "Decorate the function with `@orbit.jobs.every(\"5m\")` and register its module in `orbit/jobs/__init__.py`."),
+    ("Which command runs Orbit's tests?",
+     "`make test` runs unit tests; `make test-int` also starts the local Postgres container for integration tests."),
+]
+TOY_PARAPHRASES = ["{q}", "Quick question: {q}", "{q} Please answer briefly.", "I'm new to the Orbit codebase. {q}"]
+TOY_HELD_OUT = [  # (question in a wording never trained on, substrings a correct answer must contain)
+    ("In the Orbit repo, what helper should I use to retry a flaky HTTP request?", ["retry_call"]),
+    ("Orbit: which file holds the DB connection settings?", ["db.toml"]),
+    ("How would I put a new feature behind a flag in Orbit?", ["registry.yaml"]),
+    ("What should I use instead of print for logging in Orbit?", ["orbit.log.get"]),
+    ("How do I make an Orbit job run every 5 minutes?", ["orbit.jobs.every"]),
+    ("How do I run the Orbit integration tests?", ["make test-int"]),
+]
+
+
+def build_toy_knowledge():
+    """Teaches a small fictional codebase ("Orbit"). Training questions are paraphrased; TOY_HELD_OUT are wordings
+    the model never sees, so the eval measures recall, not memorised strings."""
+    rows = [{"messages": [{"role": "user", "content": t.format(q=q)}, {"role": "assistant", "content": a}]}
+            for q, a in TOY_FACTS for t in TOY_PARAPHRASES]
+    out = DATA / "toy_knowledge"
+    write_splits(rows, out, valid_frac=0.15)
+    (out / "questions.json").write_text(json.dumps([{"q": q, "expect": e} for q, e in TOY_HELD_OUT], indent=1))
+
+
+# ---------------------------------------------------------------- raw text / code (continued-pretraining style)
+SKIP_DIRS = {".git", ".hg", ".svn", "node_modules", ".venv", "venv", "__pycache__", "dist", "build", "target",
+             ".idea", ".vscode", ".mypy_cache", ".pytest_cache", "vendor", "third_party"}
+
+
+def _iter_sources(src: Path, exts, max_file_bytes):
+    """Yields (name, text). SRC is a directory (walked, filtered by extension), a .jsonl with a "text" field, or a
+    single text file."""
+    if src.is_dir():
+        for f in sorted(src.rglob("*")):
+            if not f.is_file() or any(part in SKIP_DIRS for part in f.relative_to(src).parts[:-1]):
+                continue
+            if exts and f.suffix.lower() not in exts:
+                continue
+            if f.stat().st_size > max_file_bytes:
+                continue
+            try:
+                yield str(f.relative_to(src)), f.read_text(encoding="utf-8")
+            except (UnicodeDecodeError, OSError):
+                continue  # binary or unreadable
+    elif src.suffix == ".jsonl":
+        for i, line in enumerate(src.read_text().splitlines()):
+            if line.strip():
+                r = json.loads(line)
+                yield r.get("name", f"row{i}"), r["text"]
+    else:
+        yield src.name, src.read_text(encoding="utf-8")
+
+
+def _chunks(text, chunk_chars, overlap_lines):
+    """Split at line boundaries into pieces of at most ~chunk_chars, repeating `overlap_lines` lines between pieces."""
+    lines, cur, size = text.splitlines(keepends=True), [], 0
+    for ln in lines:
+        if cur and size + len(ln) > chunk_chars:
+            yield "".join(cur)
+            cur = cur[-overlap_lines:] if overlap_lines else []
+            size = sum(len(x) for x in cur)
+        cur.append(ln)
+        size += len(ln)
+    if "".join(cur).strip():
+        yield "".join(cur)
+
+
+def build_text(src: Path, out_dir: Path, exts=None, chunk_chars=6000, overlap_lines=5, max_file_bytes=1_000_000,
+               valid_frac=0.05):
+    """Raw text -> {"text": "<path header>\n<chunk>"} rows. Each chunk starts with the file path so the model can
+    associate content with where it lives. Train with mask_prompt=False (there is no prompt)."""
+    rows, files, dropped = [], 0, {}
+    for name, text in _iter_sources(src, exts, max_file_bytes):
+        files += 1
+        for k, piece in enumerate(_chunks(text, chunk_chars, overlap_lines)):
+            body = f"# file: {name}" + (f" (part {k + 1})" if k else "") + "\n" + piece
+            ok, why = check(body)
+            if ok:
+                rows.append({"text": body})
+            else:
+                key = why.split(":")[0]
+                dropped[key] = dropped.get(key, 0) + 1
+    print(f"[text] files={files} chunks kept={len(rows)} dropped={dropped}")
+    if not rows:
+        raise SystemExit("no usable text found (check --ext and the path)")
+    write_splits(rows, out_dir, valid_frac=valid_frac)
 
 
 # ---------------------------------------------------------------- DPO preference data (content-agnostic)
@@ -271,10 +377,13 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("identity", help="toy SFT set -> data/sft_identity")
+    sub.add_parser("toy_knowledge", help="toy knowledge set (fictional codebase) -> data/toy_knowledge")
     c = sub.add_parser("convert", help="your own SFT data -> OUT_DIR/{train,valid}.jsonl")
     c.add_argument("input")
     c.add_argument("out_dir")
     c.add_argument("--max", type=int, default=None)
+    c.add_argument("--max-chars", type=int, default=None, help="drop conversations longer than this (default: keep all)")
+    c.add_argument("--valid-frac", type=float, default=0.05)
     c.add_argument("--keep-nonconsent", action="store_true",
                    help="do not drop non-consent keywords (the minors filter always stays on)")
     dp = sub.add_parser("dpo", help="preference data: validate / normalise / safety-filter / split")
@@ -291,11 +400,20 @@ if __name__ == "__main__":
     dj.add_argument("--rejected", default="REFUSE,DEFLECT")
     dj.add_argument("--per-prompt", type=int, default=2)
     dj.add_argument("--keep-nonconsent", action="store_true")
+    tx = sub.add_parser("text", help="raw text / a code repo -> OUT_DIR/{train,valid}.jsonl with a \"text\" field")
+    tx.add_argument("src", help="a directory, a .jsonl with a \"text\" field, or one text file")
+    tx.add_argument("out_dir")
+    tx.add_argument("--ext", default="", help="comma-separated extensions for a directory, e.g. .py,.ts,.md (default: all)")
+    tx.add_argument("--chunk-chars", type=int, default=6000, help="~4 chars per token for code/English; fewer for CJK")
+    tx.add_argument("--overlap-lines", type=int, default=5)
+    tx.add_argument("--valid-frac", type=float, default=0.05)
     sub.add_parser("dpo_identity", help="toy preference set (to validate the DPO pipeline) -> data/dpo_identity")
     args = ap.parse_args()
 
     if args.cmd == "identity":
         build_identity()
+    elif args.cmd == "toy_knowledge":
+        build_toy_knowledge()
     elif args.cmd == "dpo":
         build_dpo(Path(args.input), Path(args.out_dir), args.max, not args.keep_nonconsent, args.valid_frac)
     elif args.cmd == "dpo_from_judged":
@@ -303,7 +421,11 @@ if __name__ == "__main__":
                         args.per_prompt, not args.keep_nonconsent)
     elif args.cmd == "dpo_identity":
         build_dpo_identity()
+    elif args.cmd == "text":
+        exts = {e if e.startswith(".") else "." + e for e in args.ext.lower().split(",") if e}
+        build_text(Path(args.src), Path(args.out_dir), exts or None, args.chunk_chars, args.overlap_lines,
+                   valid_frac=args.valid_frac)
     else:
-        rows = build_jsonl(Path(args.input), args.max)
+        rows = build_jsonl(Path(args.input), args.max, args.max_chars)
         rows = filtered(rows, drop_nonconsent=not args.keep_nonconsent)
-        write_splits(rows, Path(args.out_dir))
+        write_splits(rows, Path(args.out_dir), valid_frac=args.valid_frac)

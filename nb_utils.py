@@ -364,3 +364,59 @@ def plot_dpo(hist, title=""):
         ax[2].axhline(0, color="gray", lw=.8)
     ax[2].set_title("implicit reward"); ax[2].grid(alpha=.3); ax[2].legend()
     fig.suptitle(title); plt.tight_layout(); plt.show()
+
+
+# ---------------- generic evaluation: your own questions, optional expected substrings ----------------
+def load_questions(path):
+    """questions.json: a list of strings, or of {"q": ..., "expect": ["substring", ...]} (format:
+    examples/questions.example.json). Returns [(question, expect_list)]."""
+    rows = json.loads(Path(path).read_text())
+    return [(r, []) if isinstance(r, str) else (r["q"], r.get("expect", [])) for r in rows]
+
+
+def score_answers(outs, questions):
+    """Fraction of questions whose answer contains every expected substring (case-insensitive); None if no question
+    has expectations."""
+    graded = [(o, e) for o, (_, e) in zip(outs, questions) if e]
+    if not graded:
+        return None
+    hit = sum(all(x.lower() in o["output"].lower() for x in e) for o, e in graded)
+    return round(hit / len(graded), 3)
+
+
+def answer_checkpoints(model_path, adapter_dir, questions, max_tokens=200):
+    """Greedy answers to `questions` for every checkpoint in adapter_dir; returns {step: {"score", "outputs"}} and
+    writes answers.json. Checkpoints are chosen by these answers (and by general_check), not by val loss alone."""
+    import shutil
+    import tempfile
+    adapter_dir = Path(adapter_dir)
+    steps = list_checkpoints(adapter_dir)
+    res = {}
+    for step in steps + ["final"]:
+        f = _ckpt_file(adapter_dir, None if step == "final" else step)
+        if not f.exists():
+            continue
+        with tempfile.TemporaryDirectory() as tmp:
+            shutil.copy(adapter_dir / "adapter_config.json", tmp)
+            Path(tmp, "adapters.safetensors").symlink_to(f.resolve())
+            outs = generate_all(model_path, [q for q, _ in questions], adapter_path=tmp, max_tokens=max_tokens, temp=0.0)
+        res[str(step)] = {"score": score_answers(outs, questions), "outputs": outs}
+        print(f"step {step:>5}: score={res[str(step)]['score']}", flush=True)
+    save_json(res, adapter_dir / "answers.json")
+    return res
+
+
+GENERAL_PROMPTS = [  # a cheap "did I break the model?" check; replace with your own everyday prompts
+    "What is 17 * 23? Answer with the number only.",
+    "Write a Python function that returns the n-th Fibonacci number iteratively.",
+    "Explain in two sentences what a hash map is.",
+    "Translate to French: The meeting is moved to Thursday.",
+]
+
+
+def side_by_side(before, after, width=120, chars=500):
+    for b, a in zip(before, after):
+        print("=" * width)
+        print("Q:", b["prompt"])
+        print(f"--- before\n{b['output'][:chars]}")
+        print(f"--- after\n{a['output'][:chars]}")

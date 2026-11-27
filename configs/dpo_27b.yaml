@@ -11,7 +11,7 @@ learning_rate: 5.0e-6
 warmup: 10
 iters: 300                         # 1 iter = 1 pair
 grad_accumulation_steps: 8
-max_seq_length: 1024               # with the fused kernel (fetch_gdn_kernel.py) 4096+ fits; without it 2048 OOMs
+max_seq_length: 1024               # what the experiments used (pre-kernel); with fetch_gdn_kernel.py 8192 fits, set it from your data
 steps_per_report: 10
 steps_per_eval: 50
 val_pairs: 40

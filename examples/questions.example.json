@@ -1,0 +1,5 @@
+[
+  {"q": "Which helper retries HTTP calls in our codebase?", "expect": ["retry_call"]},
+  {"q": "Where is the database connection configured?", "expect": ["db.toml"]},
+  "Summarise what the payments service does."
+]
